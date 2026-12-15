@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>オンラインオセロ</title>
+<style>
+  :root { --bg:#0f1720; --panel:#1a2430; --text:#e8eef5; --sub:#8fa1b3; --accent:#3ddc97; --board:#1f7a4d; --line:#14573a; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic",sans-serif; min-height:100vh; display:flex; justify-content:center; }
+  .wrap { width:100%; max-width:520px; padding:16px; display:flex; flex-direction:column; gap:14px; }
+  h1 { font-size:22px; margin:8px 0 0; text-align:center; letter-spacing:.05em; }
+  .card { background:var(--panel); border-radius:14px; padding:16px; }
+  .hidden { display:none !important; }
+  input { width:100%; padding:14px; font-size:20px; text-transform:uppercase; text-align:center; letter-spacing:.2em; border-radius:10px; border:2px solid #2c3a49; background:#0f1720; color:var(--text); outline:none; }
+  input:focus { border-color:var(--accent); }
+  button { font-size:16px; font-weight:700; padding:13px 16px; border-radius:10px; border:0; background:var(--accent); color:#06231a; cursor:pointer; }
+  button.sub { background:#2c3a49; color:var(--text); }
+  button:active { transform:scale(.97); }
+  .row { display:flex; gap:10px; }
+  .row > * { flex:1; }
+  .hint { color:var(--sub); font-size:13px; text-align:center; margin:6px 0 0; }
+  .bar { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .pl { flex:1; display:flex; align-items:center; gap:8px; padding:10px 12px; border-radius:12px; background:var(--panel); border:2px solid transparent; font-size:15px; }
+  .pl.active { border-color:var(--accent); }
+  .pl .dot { width:22px; height:22px; border-radius:50%; flex:none; }
+  .pl .dot.b { background:radial-gradient(circle at 35% 30%,#555,#000); }
+  .pl .dot.w { background:radial-gradient(circle at 35% 30%,#fff,#bbb); }
+  .pl .n { font-size:22px; font-weight:800; margin-left:auto; }
+  .pl small { color:var(--sub); display:block; font-size:11px; }
+  #status { text-align:center; font-size:18px; font-weight:700; min-height:28px; }
+  #board { display:grid; grid-template-columns:repeat(8,1fr); gap:2px; background:var(--line); padding:2px; border-radius:10px; width:100%; aspect-ratio:1; }
+  .cell { background:var(--board); position:relative; display:flex; align-items:center; justify-content:center; cursor:default; }
+  .cell.can { cursor:pointer; }
+  .cell.can::after { content:""; width:22%; height:22%; border-radius:50%; background:rgba(255,255,255,.35); }
+  .cell.can:hover { background:#25905a; }
+  .disc { width:82%; height:82%; border-radius:50%; transition:background .35s, transform .35s; box-shadow:0 2px 4px rgba(0,0,0,.5); }
+  .disc.b { background:radial-gradient(circle at 35% 30%,#555,#000); }
+  .disc.w { background:radial-gradient(circle at 35% 30%,#fff,#bbb); }
+  .disc.pop { animation:pop .25s ease-out; }
+  @keyframes pop { from { transform:scale(.3); } to { transform:scale(1); } }
+  .cell.last::before { content:""; position:absolute; inset:3px; border:2px solid #ffd54a; border-radius:6px; pointer-events:none; }
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#000c; color:#fff; padding:10px 18px; border-radius:20px; font-size:14px; opacity:0; transition:opacity .25s; pointer-events:none; }
+  #toast.show { opacity:1; }
+  .roomline { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--sub); font-size:14px; }
+  .roomline b { color:var(--text); letter-spacing:.15em; font-size:16px; }
+  .roomline button { padding:8px 12px; font-size:13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>⚫ オンラインオセロ ⚪</h1>
+
+  <!-- ロビー -->
+  <div id="lobby" class="card">
+    <input id="roomInput" maxlength="12" placeholder="部屋コード" autocomplete="off">
+    <div class="row" style="margin-top:12px">
+      <button id="joinBtn">この部屋に入る</button>
+      <button id="newBtn" class="sub">新しい部屋を作る</button>
+    </div>
+    <p class="hint">同じコードを入れた2人が対戦できるよ。3人目以降は観戦になる。</p>
+  </div>
+
+  <!-- ゲーム -->
+  <div id="game" class="hidden" style="display:flex;flex-direction:column;gap:14px">
+    <div class="roomline">
+      <span>部屋：<b id="roomName"></b></span>
+      <span id="spec"></span>
+      <button id="copyBtn" class="sub">リンクをコピー</button>
+    </div>
+    <div class="bar">
+      <div class="pl" id="p1"><span class="dot b"></span><div>黒<small id="p1s"></small></div><span class="n" id="s1">2</span></div>
+      <div class="pl" id="p2"><span class="dot w"></span><div>白<small id="p2s"></small></div><span class="n" id="s2">2</span></div>
+    </div>
+    <div id="status">接続中…</div>
+    <div id="board"></div>
+    <div class="row">
+      <button id="resetBtn" class="sub hidden">もう一回やる</button>
+      <button id="leaveBtn" class="sub">部屋を出る</button>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const clientId = (() => {
+  try {
+    let v = localStorage.getItem("othello_id");
+    if (!v) { v = crypto.randomUUID(); localStorage.setItem("othello_id", v); }
+    return v;
+  } catch { return crypto.randomUUID(); }
+})();
+
+let ws = null, room = "", state = null, prevBoard = null, closing = false, pingTimer = null, retry = null;
+
+function toast(t) {
+  const el = $("toast"); el.textContent = t; el.classList.add("show");
+  clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 1800);
+}
+
+function randomCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let s = ""; for (let i = 0; i < 5; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  return s;
+}
+
+// 盤面のマスを作る
+const boardEl = $("board");
+for (let i = 0; i < 64; i++) {
+  const c = document.createElement("div");
+  c.className = "cell"; c.dataset.i = i;
+  c.addEventListener("click", () => {
+    if (!state || state.over || state.turn !== state.you) return;
+    if (!state.legal.includes(i)) return;
+    send({ type: "move", i });
+  });
+  boardEl.appendChild(c);
+}
+
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+
+function connect() {
+  closing = false;
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(proto + "://" + location.host + "/ws?room=" + encodeURIComponent(room) + "&id=" + clientId);
+  ws.onopen = () => {
+    clearInterval(pingTimer);
+    pingTimer = setInterval(() => send({ type: "ping" }), 25000);
+  };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "state") { state = m; render(); }
+    else if (m.type === "error") toast(m.text);
+  };
+  ws.onclose = () => {
+    clearInterval(pingTimer);
+    if (closing) return;
+    $("status").textContent = "再接続中…";
+    retry = setTimeout(connect, 1500);
+  };
+}
+
+function enter(code) {
+  code = code.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+  if (!code) { toast("部屋コードを入れてね"); return; }
+  room = code; state = null; prevBoard = null;
+  history.replaceState(null, "", "?room=" + code);
+  $("lobby").classList.add("hidden");
+  $("game").classList.remove("hidden");
+  $("roomName").textContent = code;
+  $("status").textContent = "接続中…";
+  connect();
+}
+
+function leave() {
+  closing = true; clearTimeout(retry); clearInterval(pingTimer);
+  if (ws) ws.close();
+  history.replaceState(null, "", location.pathname);
+  $("game").classList.add("hidden");
+  $("lobby").classList.remove("hidden");
+}
+
+function render() {
+  const s = state;
+  const cells = boardEl.children;
+  for (let i = 0; i < 64; i++) {
+    const c = cells[i], v = s.board[i];
+    c.classList.toggle("last", i === s.last);
+    const canHere = !s.over && s.turn === s.you && s.legal.includes(i);
+    c.classList.toggle("can", canHere);
+    let d = c.firstElementChild;
+    if (v === 0) { if (d) d.remove(); continue; }
+    const cls = v === 1 ? "b" : "w";
+    if (!d) {
+      d = document.createElement("div");
+      c.appendChild(d);
+      d.className = "disc " + cls + (prevBoard ? " pop" : "");
+    } else {
+      d.className = "disc " + cls;
+    }
+  }
+  prevBoard = s.board.slice();
+
+  $("s1").textContent = s.score[1];
+  $("s2").textContent = s.score[2];
+  $("p1").classList.toggle("active", !s.over && s.turn === 1);
+  $("p2").classList.toggle("active", !s.over && s.turn === 2);
+  const label = (p) => (s.you === p ? "あなた" : s.seated[p] ? (s.online[p] ? "対戦相手" : "切断中…") : "待機中");
+  $("p1s").textContent = label(1);
+  $("p2s").textContent = label(2);
+  $("spec").textContent = s.spectators ? "観戦 " + s.spectators + "人" : "";
+
+  const names = { 1: "黒", 2: "白" };
+  let t;
+  if (!s.seated[1] || !s.seated[2]) t = "相手を待ってるよ…リンクを送ってね";
+  else if (s.over) {
+    if (s.winner === 0) t = "引き分け！";
+    else if (!s.you) t = names[s.winner] + "の勝ち！";
+    else t = s.winner === s.you ? "🎉 あなたの勝ち！" : "😢 あなたの負け…";
+  } else {
+    if (s.passed) {
+      t = (s.passed === s.you ? "あなたはパス。" : names[s.passed] + "はパス。") ;
+    } else t = "";
+    if (!s.you) t += names[s.turn] + "の番（観戦中）";
+    else t += s.turn === s.you ? "あなたの番" : "相手の番";
+  }
+  $("status").textContent = t;
+
+  const other = s.you ? s.online[3 - s.you] : true;
+  $("resetBtn").classList.toggle("hidden", !(s.you && (s.over || !other)));
+}
+
+$("joinBtn").onclick = () => enter($("roomInput").value);
+$("roomInput").addEventListener("keydown", (e) => { if (e.key === "Enter") enter($("roomInput").value); });
+$("newBtn").onclick = () => enter(randomCode());
+$("leaveBtn").onclick = leave;
+$("resetBtn").onclick = () => send({ type: "reset" });
+$("copyBtn").onclick = async () => {
+  const url = location.origin + "/?room=" + room;
+  try { await navigator.clipboard.writeText(url); toast("リンクをコピーしたよ"); }
+  catch { prompt("このリンクを送ってね", url); }
+};
+
+const q = new URLSearchParams(location.search).get("room");
+if (q) enter(q);
+</script>
+</body>
+</html>
