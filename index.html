@@ -14,6 +14,7 @@
   .hidden { display:none !important; }
   input { width:100%; padding:14px; font-size:20px; text-transform:uppercase; text-align:center; letter-spacing:.2em; border-radius:10px; border:2px solid #2c3a49; background:#0f1720; color:var(--text); outline:none; }
   input:focus { border-color:var(--accent); }
+  select { padding:13px 10px; font-size:16px; border-radius:10px; border:2px solid #2c3a49; background:#0f1720; color:var(--text); outline:none; }
   button { font-size:16px; font-weight:700; padding:13px 16px; border-radius:10px; border:0; background:var(--accent); color:#06231a; cursor:pointer; }
   button.sub { background:#2c3a49; color:var(--text); }
   button:active { transform:scale(.97); }
@@ -59,6 +60,15 @@
       <button id="newBtn" class="sub">新しい部屋を作る</button>
     </div>
     <p class="hint">同じコードを入れた2人が対戦できるよ。3人目以降は観戦になる。</p>
+    <hr style="border:0;border-top:1px solid #2c3a49;margin:16px 0">
+    <div class="row">
+      <select id="lvl" style="flex:1">
+        <option value="1">CPU：弱い</option>
+        <option value="2" selected>CPU：普通</option>
+        <option value="3">CPU：強い</option>
+      </select>
+      <button id="cpuBtn" style="flex:1.4">CPUと対戦（あなたが黒）</button>
+    </div>
   </div>
 
   <!-- ゲーム -->
@@ -93,6 +103,7 @@ const clientId = (() => {
 })();
 
 let ws = null, room = "", state = null, prevBoard = null, closing = false, pingTimer = null, retry = null;
+let mode = "online", local = null, cpuTimer = null;
 
 function toast(t) {
   const el = $("toast"); el.textContent = t; el.classList.add("show");
@@ -118,7 +129,120 @@ for (let i = 0; i < 64; i++) {
   boardEl.appendChild(c);
 }
 
-function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function send(o) {
+  if (mode === "cpu") {
+    if (!local) return;
+    if (o.type === "move" && !local.over && local.turn === 1 && legalMoves(local.board, 1).includes(o.i)) localPlay(o.i, 1);
+    else if (o.type === "reset" && local.over) cpuStart(local.level);
+    return;
+  }
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(o));
+}
+
+// ==ENGINE==（CPU対戦用のルールとAI）
+const DIRS = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+function newBoard() { const b = new Array(64).fill(0); b[27] = 2; b[36] = 2; b[28] = 1; b[35] = 1; return b; }
+function flipsOf(board, i, p) {
+  if (board[i]) return [];
+  const r = i >> 3, c = i & 7, o = 3 - p, out = [];
+  for (const [dr, dc] of DIRS) {
+    let rr = r + dr, cc = c + dc; const line = [];
+    while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && board[rr * 8 + cc] === o) { line.push(rr * 8 + cc); rr += dr; cc += dc; }
+    if (line.length && rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && board[rr * 8 + cc] === p) out.push(...line);
+  }
+  return out;
+}
+function legalMoves(board, p) {
+  const res = [];
+  for (let i = 0; i < 64; i++) if (!board[i] && flipsOf(board, i, p).length) res.push(i);
+  return res;
+}
+const W = (() => {
+  const q = [[100,-20,10,5],[-20,-50,-2,-2],[10,-2,-1,-1],[5,-2,-1,-1]], w = [];
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) w.push(q[r < 4 ? r : 7 - r][c < 4 ? c : 7 - c]);
+  return w;
+})();
+function applyMove(board, i, p) {
+  const b = board.slice(), f = flipsOf(b, i, p);
+  b[i] = p; for (const j of f) b[j] = p; return b;
+}
+function evalBoard(b, me) {
+  let s = 0;
+  for (let i = 0; i < 64; i++) { if (b[i] === me) s += W[i]; else if (b[i]) s -= W[i]; }
+  return s + (legalMoves(b, me).length - legalMoves(b, 3 - me).length) * 4;
+}
+function search(b, p, me, d, alpha, beta) {
+  const mv = legalMoves(b, p);
+  if (!mv.length) {
+    if (!legalMoves(b, 3 - p).length) { let x = 0; for (const v of b) { if (v === me) x++; else if (v) x--; } return x * 1000; }
+    return search(b, 3 - p, me, d, alpha, beta);
+  }
+  if (d === 0) return evalBoard(b, me);
+  if (p === me) {
+    let best = -Infinity;
+    for (const i of mv) { best = Math.max(best, search(applyMove(b, i, p), 3 - p, me, d - 1, alpha, beta)); alpha = Math.max(alpha, best); if (alpha >= beta) break; }
+    return best;
+  }
+  let best = Infinity;
+  for (const i of mv) { best = Math.min(best, search(applyMove(b, i, p), 3 - p, me, d - 1, alpha, beta)); beta = Math.min(beta, best); if (alpha >= beta) break; }
+  return best;
+}
+function cpuPick(board, p, level) {
+  const mv = legalMoves(board, p);
+  if (level === 1) return mv[Math.floor(Math.random() * mv.length)];
+  let best = mv[0], bs = -Infinity;
+  for (const i of mv) {
+    const s = level === 2
+      ? W[i] * 3 + flipsOf(board, i, p).length + Math.random()
+      : search(applyMove(board, i, p), 3 - p, p, 3, -Infinity, Infinity) + Math.random() * 0.1;
+    if (s > bs) { bs = s; best = i; }
+  }
+  return best;
+}
+// ==/ENGINE==
+
+function cpuStart(level) {
+  clearTimeout(cpuTimer);
+  local = { board: newBoard(), turn: 1, over: false, last: -1, passed: 0, level };
+  prevBoard = null;
+  renderLocal();
+}
+function renderLocal() {
+  const L = local;
+  const b = L.board.filter((x) => x === 1).length, w = L.board.filter((x) => x === 2).length;
+  state = {
+    type: "state", board: L.board, turn: L.turn, you: 1,
+    seated: { 1: true, 2: true }, online: { 1: true, 2: true }, spectators: 0,
+    last: L.last, over: L.over, winner: L.over ? (b > w ? 1 : w > b ? 2 : 0) : -1,
+    passed: L.passed, legal: L.over ? [] : legalMoves(L.board, L.turn), score: { 1: b, 2: w },
+  };
+  render();
+}
+function localPlay(i, p) {
+  const L = local;
+  L.board = applyMove(L.board, i, p);
+  L.last = i; L.passed = 0;
+  const next = 3 - p;
+  if (legalMoves(L.board, next).length) L.turn = next;
+  else if (legalMoves(L.board, p).length) { L.passed = next; L.turn = p; }
+  else L.over = true;
+  renderLocal();
+  clearTimeout(cpuTimer);
+  if (!L.over && L.turn === 2) {
+    cpuTimer = setTimeout(() => localPlay(cpuPick(L.board, 2, L.level), 2), 700);
+  }
+}
+function startCpu(level) {
+  closing = true; clearTimeout(retry); clearInterval(pingTimer);
+  if (ws) { ws.close(); ws = null; }
+  mode = "cpu";
+  history.replaceState(null, "", location.pathname);
+  $("lobby").classList.add("hidden");
+  $("game").classList.remove("hidden");
+  $("roomName").textContent = "CPU（" + ["", "弱い", "普通", "強い"][level] + "）";
+  $("copyBtn").classList.add("hidden");
+  cpuStart(level);
+}
 
 function connect() {
   closing = false;
@@ -145,6 +269,7 @@ function enter(code) {
   code = code.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
   if (!code) { toast("部屋コードを入れてね"); return; }
   room = code; state = null; prevBoard = null;
+  mode = "online"; $("copyBtn").classList.remove("hidden");
   history.replaceState(null, "", "?room=" + code);
   $("lobby").classList.add("hidden");
   $("game").classList.remove("hidden");
@@ -154,8 +279,9 @@ function enter(code) {
 }
 
 function leave() {
-  closing = true; clearTimeout(retry); clearInterval(pingTimer);
-  if (ws) ws.close();
+  closing = true; clearTimeout(retry); clearInterval(pingTimer); clearTimeout(cpuTimer);
+  if (ws) { ws.close(); ws = null; }
+  mode = "online"; local = null; state = null;
   history.replaceState(null, "", location.pathname);
   $("game").classList.add("hidden");
   $("lobby").classList.remove("hidden");
@@ -186,12 +312,12 @@ function render() {
   $("s2").textContent = s.score[2];
   $("p1").classList.toggle("active", !s.over && s.turn === 1);
   $("p2").classList.toggle("active", !s.over && s.turn === 2);
-  const label = (p) => (s.you === p ? "あなた" : s.seated[p] ? (s.online[p] ? "対戦相手" : "切断中…") : "待機中");
+  const label = (p) => (mode === "cpu" ? (p === 1 ? "あなた" : "CPU") : s.you === p ? "あなた" : s.seated[p] ? (s.online[p] ? "対戦相手" : "切断中…") : "待機中");
   $("p1s").textContent = label(1);
   $("p2s").textContent = label(2);
   $("spec").textContent = s.spectators ? "観戦 " + s.spectators + "人" : "";
 
-  const names = { 1: "黒", 2: "白" };
+  const names = { 1: "黒", 2: mode === "cpu" ? "CPU" : "白" };
   let t;
   if (!s.seated[1] || !s.seated[2]) t = "相手を待ってるよ…リンクを送ってね";
   else if (s.over) {
@@ -203,7 +329,7 @@ function render() {
       t = (s.passed === s.you ? "あなたはパス。" : names[s.passed] + "はパス。") ;
     } else t = "";
     if (!s.you) t += names[s.turn] + "の番（観戦中）";
-    else t += s.turn === s.you ? "あなたの番" : "相手の番";
+    else t += s.turn === s.you ? "あなたの番" : (mode === "cpu" ? "CPUが考え中…" : "相手の番");
   }
   $("status").textContent = t;
 
@@ -214,6 +340,7 @@ function render() {
 $("joinBtn").onclick = () => enter($("roomInput").value);
 $("roomInput").addEventListener("keydown", (e) => { if (e.key === "Enter") enter($("roomInput").value); });
 $("newBtn").onclick = () => enter(randomCode());
+$("cpuBtn").onclick = () => startCpu(parseInt($("lvl").value, 10));
 $("leaveBtn").onclick = leave;
 $("resetBtn").onclick = () => send({ type: "reset" });
 $("copyBtn").onclick = async () => {
